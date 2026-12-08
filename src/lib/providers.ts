@@ -1,6 +1,7 @@
 // 이미지 생성 제공자 정의 — 제공자마다 되는 기능이 다르므로 여기 한 곳에 적어둔다.
 // 화면은 이 표를 보고 "이 제공자로는 못 하는 기능"을 잠근다.
 export type ProviderId = "openai" | "grok" | "gemini";
+export const NANO_BANANA_3 = "gemini-nano-banana-3";
 
 export interface ProviderCapabilities {
   generate: boolean; // 프롬프트 → 이미지
@@ -44,7 +45,7 @@ export const PROVIDERS: ProviderDef[] = [
     envKey: "GEMINI_API_KEY",
     keyHint: "AIza...",
     docsUrl: "https://aistudio.google.com/apikey",
-    model: "gemini-3-pro-image", // 나노바나나 프로 (정식판)
+    model: NANO_BANANA_3,
     caps: {
       generate: true,
       reference: true,
@@ -87,6 +88,7 @@ export const validOpenAIModel = (model?: string): string =>
 
 /** 제미나이는 여러 이미지 모델이 있어 골라 쓴다 (실측 확인, 2026-08-20) */
 export const GEMINI_MODELS = [
+  { value: NANO_BANANA_3, label: "나노바나나 3" },
   { value: "gemini-3-pro-image", label: "나노바나나 프로 (품질)" },
   { value: "gemini-3.1-flash-image", label: "나노바나나 2 (빠름)" },
   { value: "gemini-3.1-flash-lite-image", label: "나노바나나 2 라이트" },

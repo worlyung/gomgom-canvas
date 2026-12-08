@@ -133,7 +133,10 @@ async function runGemini(key: string, a: GenArgs): Promise<GenResult> {
   for (const cand of j.candidates || []) {
     for (const part of cand.content?.parts || []) {
       const d = part.inlineData || part.inline_data;
-      if (d?.data) images.push(`data:image/png;base64,${d.data}`);
+      if (d?.data && !part.thought)
+        images.push(
+          `data:${d.mimeType || d.mime_type || "image/png"};base64,${d.data}`,
+        );
     }
   }
   if (!images.length) {

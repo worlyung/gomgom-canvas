@@ -72,6 +72,7 @@ import { NoteInlineEditor } from "@/components/note-inline-editor";
 import { ToolPalette } from "@/components/tool-palette";
 import { BoardPanel, type BoardMeta } from "@/components/board-panel";
 import { loadBoard, saveBoard } from "@/lib/board-sync";
+import { splitPoster } from "@/lib/nano-poster-layers";
 import { StudioWorkbench } from "@/components/studio-workbench";
 import {
   emptyExtras,
@@ -260,6 +261,7 @@ export default function OverlayPage() {
     });
   const [previousStyleId, setPreviousStyleId] = useState<string>("custom");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [splittingPoster, setSplittingPoster] = useState(false);
   const [imageSize, setImageSize] = useState("1024x1024");
   const [imageQuality, setImageQuality] = useState("high");
   const [transparentBg, setTransparentBg] = useState(false);
@@ -3346,6 +3348,48 @@ export default function OverlayPage() {
     );
   };
 
+  const editPosterLayers = async () => {
+    const source = images.find((i) => i.id === selectedIds[0]);
+    if (!source || splittingPoster) return;
+    setSplittingPoster(true);
+    try {
+      const left = Math.max(...images.map((i) => i.x + i.width)) + 32;
+      const result = await splitPoster(source, left);
+      const base =
+        Math.max(
+          0,
+          ...orderLayers(images, videos, shapes, texts).map((e) => e.z),
+        ) + 1;
+      for (const piece of [...result.images, ...result.texts])
+        piece.z = base + (piece.z ?? 0);
+      await Promise.all(
+        result.images.map((i) => canvasStorage.saveImage(i.src, i.id)),
+      );
+      saveToHistory();
+      setImages((prev) => [...prev, ...result.images]);
+      setTexts((prev) => [...prev, ...result.texts]);
+      setSelectedIds([(result.texts[0] || result.images[0]).id]);
+      setViewport((v) => ({
+        ...v,
+        x: canvasSize.width / 2 - (left + source.width / 2) * v.scale,
+        y: canvasSize.height / 2 - (source.y + source.height / 2) * v.scale,
+      }));
+      toast({
+        title: "편집용 사본을 만들었어요",
+        description: "제목을 선택해 글을 고치거나 그림을 끌어 옮기세요.",
+      });
+    } catch (error) {
+      toast({
+        title: "레이어 분리 실패",
+        description:
+          error instanceof Error ? error.message : "다시 시도해 주세요.",
+        variant: "destructive",
+      });
+    } finally {
+      setSplittingPoster(false);
+    }
+  };
+
   const openPosterFocus = (image: PlacedImage) => {
     const node = stageRef.current?.findOne(`#${image.id}`);
     const imageBounds =
@@ -5821,6 +5865,12 @@ export default function OverlayPage() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start">
+                    <DropdownMenuItem
+                      onClick={editPosterLayers}
+                      disabled={splittingPoster}
+                    >
+                      {splittingPoster ? "레이어 분리 중…" : "레이어로 편집"}
+                    </DropdownMenuItem>
                     {images.find((image) => image.id === selectedIds[0])
                       ?.generation?.prompt && (
                       <>
@@ -6184,6 +6234,13 @@ export default function OverlayPage() {
             ) && (
               <div className="studio-properties">
                 <h2>선택한 이미지</h2>
+                <Button
+                  onClick={editPosterLayers}
+                  disabled={splittingPoster}
+                  title="나노바나나 3로 편집용 사본 생성 · API 비용 발생"
+                >
+                  {splittingPoster ? "레이어 분리 중…" : "레이어로 편집"}
+                </Button>
                 <Button
                   onClick={() => {
                     const image = images.find((i) => i.id === selectedIds[0]);
