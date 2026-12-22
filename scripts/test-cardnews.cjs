@@ -117,7 +117,9 @@ const base=process.env.CARDNEWS_TEST_URL || 'http://127.0.0.1:3009';
     assert.equal(await page.getByLabel('선택한 글씨 내용').inputValue(),'봄날의 음악회\n함께 만나요');
     // Wait for actual IDB write, then reload.
     await page.waitForFunction(async()=>{const r=indexedDB.open('gomgom-cardnews',1);const db=await new Promise(res=>r.onsuccess=()=>res(r.result));const q=db.transaction('drafts').objectStore('drafts').get('current');const d=await new Promise(res=>q.onsuccess=()=>res(q.result));db.close();return d?.cards?.[0]?.zoom===1;});
-    await page.reload({waitUntil:'domcontentloaded'});await click('카드뉴스 만들기');
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.locator('canvas').first().waitFor({state:'attached'});
+    await click('카드뉴스 만들기');
     await page.waitForFunction(()=>document.querySelector('input[aria-label="카드뉴스 이름"]')?.value==='행사 안내 카드뉴스');
     assert.equal(await page.getByLabel('선택한 글씨 내용').inputValue(),'봄날의 음악회\n함께 만나요');
     await page.setViewportSize({width:1024,height:768});

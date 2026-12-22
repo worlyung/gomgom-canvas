@@ -169,6 +169,9 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
                 🗂 생성
               </ContextMenuSubTrigger>
               <ContextMenuSubContent className="w-64">
+                <ContextMenuItem onClick={() => onEditAction("carousel")}>
+                  이 이미지로 카드뉴스 만들기
+                </ContextMenuItem>
                 <ContextMenuItem onClick={() => onEditAction("cardnews")}>
                   🗂 카드뉴스 페이지 생성 — 이 이미지를 표지로
                 </ContextMenuItem>

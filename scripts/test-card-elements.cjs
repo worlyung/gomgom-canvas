@@ -1,0 +1,50 @@
+const {chromium}=require("playwright"),fs=require("fs"),assert=require("node:assert/strict"),{unzipSync}=require("fflate");
+const [photo,silk]=process.argv.slice(2);
+(async()=>{
+ const b=await chromium.launch({channel:"msedge"}),p=await b.newPage({viewport:{width:1366,height:800}}),errors=[];
+ p.on("pageerror",e=>errors.push(e.message));
+ const btn=name=>p.getByRole('button',{name,exact:true}),click=name=>btn(name).click(),field=name=>p.getByLabel(name,{exact:true});
+ const save=async n=>{const d=p.waitForEvent("download");await click(n);return fs.readFileSync(await (await d).path())};
+ const deck=async()=>JSON.parse(await save("작업 파일 저장"));
+ const open=async()=>{await p.goto(process.env.CARDNEWS_TEST_URL||'http://127.0.0.1:3088/',{waitUntil:'domcontentloaded',timeout:60000});await p.waitForTimeout(1800);await click('카드뉴스 만들기')};
+ p.setDefaultTimeout(6000);
+ try{
+ await p.route('**/_vercel/**',r=>r.fulfill({body:"",contentType:"application/javascript"}));
+ await open();await click('시리즈 만들기');await field('행사·브랜드').fill("2026 서울 한국춤 페스티벌");
+ await field('카드 제목').fill("잇는 춤");await field("본문").fill("서울남산국악당");
+ await click("시리즈 2장");await field("카드 제목").fill("구음검무");await field("본문").fill("장인숙 외");await field("페이지 유형").selectOption({label:"출연진"});await field("이 장의 구도").selectOption({label:"사진 띠"});
+ await field("이 장의 사진").setInputFiles(photo);await btn("자유 편집").click();
+ await click("2번 카드 선택");
+ assert.equal(await field('페이지 유형').inputValue(),"출연진");
+ const layouts=await field("이 장의 구도").locator('option:not([disabled])').allTextContents();
+ assert.equal(layouts.length,26);
+ await click("프리셋 26종 보기");
+ await p.waitForFunction(()=>{const a=Array.from(document.querySelectorAll('canvas[data-preset]'));return a.length===26&&a.every(c=>c.getContext('2d').getImageData(2,2,1,1).data[3])});
+ const images=await p.locator("canvas[data-preset]").evaluateAll(a=>a.map(c=>c.toDataURL().split(",")[1]));
+ const sharp=require("sharp");
+ await sharp({create:{width:6*222,height:6*276,channels:3,background:"#dfdfdf"}}).composite(images.map((data,i)=>({input:Buffer.from(data,"base64"),left:(i%6)*222,top:Math.floor(i/6)*276}))).png().toFile(".tmp/all-presets.png");
+ await p.screenshot({path:".tmp/preset-panel.png"});
+ await click("글 중심형");assert.equal(await p.locator('canvas[data-preset]').count(),12);
+ await click("사진형");await click("극장 티켓 적용");
+ assert.equal(await field("이 장의 구도").inputValue(),"극장 티켓");
+ for(const l of layouts)await field("이 장의 구도").selectOption({label:l});
+ await field('이 장의 구도').selectOption({label:"액자"});
+ const drag=async(x,y,dx,dy)=>{const c=p.locator('main canvas[aria-label$="카드 미리보기"]');await c.scrollIntoViewIfNeeded();const r=await c.boundingBox();const move=(a,b)=>p.mouse.move(r.x+r.width*a/1080,r.y+r.height*b/1350,{steps:5});await move(x,y);await p.mouse.down();await move(x+dx,y+dy);await p.mouse.up();await p.waitForTimeout(160)};
+ await drag(320,550,34,14);
+ let c=(await deck()).cards[1];assert(c.frame.x>80,c.frame.x);
+ await click("요소 잠금");await drag(320,550,-40,0);assert.deepEqual((await deck()).cards[1].frame,c.frame);await click("잠금 해제");
+ await field("장식 파일").setInputFiles(silk);await btn("장식 1").waitFor();
+ await drag(540,600,210,-100);
+ c=(await deck()).cards[1];assert(c.decorations[0].x>440);
+ await field("요소 크기").fill("240");await click("요소 잠금");
+ await click("제목");await click("제목 잠금");
+ await btn("2번 카드 선택").dragTo(btn("1번 카드 선택"));await p.waitForTimeout(600);
+ const before=(await deck()).cards[0];assert(before.decorations[0].locked);assert.equal(before.decorations[0].width,240);assert(before.texts.find(t=>t.role==="제목").locked);assert.equal(before.texts.find(t=>t.role==="쪽수").text,"01 / 04");
+ await open();await click("1번 카드 선택");const after=(await deck()).cards[0];assert.deepEqual(before.decorations,after.decorations);assert.equal(after.composition,"액자");
+ await p.screenshot({path:".tmp/elements-pass.png"});
+ assert.equal(Object.keys(unzipSync(await save("전체 PNG 저장"))).length,4);
+ const xml=Buffer.from(unzipSync(await save("미리캔버스용 PPTX"))["ppt/slides/slide1.xml"]).toString();
+ assert.equal((xml.match(/<p:pic>/g)||[]).length,2);
+ assert.deepEqual(errors,[]);console.log("PASS",layouts.length,"layouts, drag, lock, reorder, reload, PNG, PPTX");
+ }catch(e){console.log(errors);await p.screenshot({path:".tmp/elements-error.png"});throw e}finally{await b.close()}
+})()

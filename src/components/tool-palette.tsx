@@ -266,6 +266,9 @@ export function ToolPalette({
         <DropdownMenuLabel className="text-xs text-muted-foreground">
           고른 이미지를 표지로 삼습니다
         </DropdownMenuLabel>
+        <DropdownMenuItem onClick={() => onEditAction("carousel")}>
+          이 이미지로 카드뉴스 만들기
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onEditAction("cardnews")}>
           🗂 카드뉴스 페이지 생성
         </DropdownMenuItem>

@@ -1,4 +1,16 @@
+export interface PosterSheet {
+  identity?: import("@/lib/event-kit").Identity;
+  formatName?: string;
+  collectionId?: string;
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pixelWidth: number;
+}
 export interface PlacedImage {
+  posterSheet?: PosterSheet;
   generation?: {
     prompt: string;
     brief?: string;
@@ -33,6 +45,7 @@ export interface PlacedImage {
 
 // 텍스트 레이어 — AI가 그린 글자와 달리 오타가 없고, 수정이 즉시·무료다
 export interface PlacedText {
+  posterSheet?: PosterSheet;
   id: string;
   text: string;
   x: number;

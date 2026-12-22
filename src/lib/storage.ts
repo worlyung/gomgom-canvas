@@ -21,6 +21,7 @@ interface ImageTransform {
 }
 
 interface CanvasElement {
+  posterSheet?: import("@/types/canvas").PosterSheet;
   hidden?: boolean;
   locked?: boolean;
   generation?: import("@/types/canvas").PlacedImage["generation"];

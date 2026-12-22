@@ -80,19 +80,31 @@ export async function splitPoster(source: PlacedImage, left: number) {
         ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
         const pixels = ctx.getImageData(0, 0, width, height).data;
+        // Ignore isolated near-transparent model noise when measuring bounds.
+        // Keep faint layers and the original alpha values inside the crop.
+        let peak = 0;
+        for (let n = 3; n < pixels.length && peak < 160; n += 4)
+          peak = Math.max(peak, pixels[n]);
+        const threshold = Math.min(5, Math.floor(peak / 32));
         let x0 = width,
           y0 = height,
           x1 = -1,
           y1 = -1;
         for (let y = 0; y < height; y++)
           for (let x = 0; x < width; x++)
-            if (pixels[(y * width + x) * 4 + 3]) {
+            if (pixels[(y * width + x) * 4 + 3] > threshold) {
               x0 = Math.min(x0, x);
               x1 = Math.max(x1, x);
               y0 = Math.min(y0, y);
               y1 = y;
             }
         if (x1 >= x0) {
+          if (threshold) {
+            x0 = Math.max(0, x0 - 2);
+            y0 = Math.max(0, y0 - 2);
+            x1 = Math.min(width - 1, x1 + 2);
+            y1 = Math.min(height - 1, y1 + 2);
+          }
           const tile = document.createElement("canvas");
           tile.width = x1 - x0 + 1;
           tile.height = y1 - y0 + 1;
@@ -104,6 +116,8 @@ export async function splitPoster(source: PlacedImage, left: number) {
             y: source.y + y0 * scale,
             width: tile.width * scale,
             height: tile.height * scale,
+            locked:
+              order === 0 && tile.width === width && tile.height === height,
             rotation: 0,
             z: order++,
             promptHint:
@@ -160,5 +174,14 @@ export async function splitPoster(source: PlacedImage, left: number) {
   }
   if (images.length + texts.length < 2)
     throw new Error("독립적으로 편집할 요소가 충분히 분리되지 않았어요.");
-  return { images, texts };
+  const posterSheet = {
+    id: crypto.randomUUID(),
+    x: left,
+    y: source.y,
+    width: source.width,
+    height: source.height,
+    pixelWidth: Math.max(width, w),
+  };
+  for (const item of [...images, ...texts]) item.posterSheet = posterSheet;
+  return { images, texts, posterSheet };
 }

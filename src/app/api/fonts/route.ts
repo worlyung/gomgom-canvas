@@ -1,4 +1,5 @@
-// 이 PC에 설치된 폰트 목록 (P3) — Windows 폰트 폴더 2곳을 읽어 글꼴 이름을 뽑는다
+// Windows 설치 글꼴과 사용자 FONT 보관함에서 글꼴 이름을 읽는다.
+import os from "node:os";
 // 파일 안의 name 테이블에서 한국어 이름(0x0412)을 우선, 없으면 영어(0x0409)
 import { NextResponse } from "next/server";
 import fs from "fs";
@@ -9,6 +10,7 @@ export const runtime = "nodejs";
 const DIRS = [
   path.join(process.env.WINDIR || "C:\\Windows", "Fonts"),
   path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Windows", "Fonts"),
+  path.join(os.homedir(), "FONT"),
 ].filter((d) => d && fs.existsSync(d));
 
 const EXT = new Set([".ttf", ".otf", ".ttc"]);
@@ -100,7 +102,11 @@ export async function GET() {
       continue;
     }
     for (const n of names) {
-      if (!EXT.has(path.extname(n).toLowerCase())) continue;
+      if (
+        !EXT.has(path.extname(n).toLowerCase()) ||
+        !fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false })?.isFile()
+      )
+        continue;
       try {
         for (const face of readFaces(path.join(dir, n))) {
           const cur = byFamily.get(face.family);

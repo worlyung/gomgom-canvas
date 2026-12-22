@@ -1,5 +1,6 @@
 // 이 PC 폰트를 브라우저에 불러오기 (P3)
 import { openDB } from "idb";
+import { sharedFace } from "./card-fonts";
 
 interface ImportedFont {
   family: string;
@@ -79,6 +80,22 @@ export function ensureLocalFont(family: string): Promise<boolean> {
   if (typeof document === "undefined") return Promise.resolve(false);
   const cached = loading.get(family);
   if (cached) return cached;
+  const shared = sharedFace(family);
+  if (shared) {
+    const ready = new FontFace(family, 'url("' + shared.file + '")')
+      .load()
+      .then((face) => {
+        document.fonts.add(face);
+        document.dispatchEvent(new Event("gomgom-font-loaded"));
+        return true;
+      })
+      .catch(() => {
+        loading.delete(family);
+        return false;
+      });
+    loading.set(family, ready);
+    return ready;
+  }
   const p = listLocalFonts().then(async (fonts) => {
     if (family.startsWith("GomgomFont-")) {
       try {

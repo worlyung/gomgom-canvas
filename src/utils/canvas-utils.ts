@@ -21,6 +21,7 @@ export const imageToCanvasElement = (image: PlacedImage): CanvasElement => ({
   hidden: image.hidden,
   locked: image.locked,
   generation: image.generation,
+  posterSheet: image.posterSheet,
   opacity: image.opacity,
   ...(image.promptHint && { promptHint: image.promptHint }),
   transform: {
@@ -46,6 +47,7 @@ export const imageToCanvasElement = (image: PlacedImage): CanvasElement => ({
 export const textToCanvasElement = (t: PlacedText): CanvasElement => ({
   id: t.id,
   type: "text",
+  posterSheet: t.posterSheet,
   hidden: t.hidden,
   locked: t.locked,
   transform: { x: t.x, y: t.y, scale: 1, rotation: t.rotation },

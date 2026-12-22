@@ -3,6 +3,7 @@
 import type { PlacedImage, PlacedShape, PlacedText } from "@/types/canvas";
 import { ensureLocalFont, localFontValue } from "./local-fonts";
 
+import { motif } from "./card-motifs";
 export const CARD_W = 1080;
 export const CARD_H = 1350;
 export const CARD_FONT = '"Malgun Gothic", sans-serif';
@@ -17,6 +18,9 @@ export const CARD_LAYOUTS = {
 } as const;
 export type CardLayout = keyof typeof CARD_LAYOUTS;
 export interface CardText {
+  tracking?: number;
+  leading?: number;
+  locked?: boolean;
   id: string;
   role: string;
   text: string;
@@ -28,13 +32,32 @@ export interface CardText {
   bold: boolean;
   align?: "left" | "center" | "right";
   fontFamily?: string;
+  wrapWords?: boolean;
 }
+export type Artwork = {
+  markId?: string;
+  src: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  locked?: boolean;
+};
 export interface NewsCard {
+  purpose?: string;
+  composition?: string;
+  seriesColors?: { back: string; ink: string; accent: string };
+  photoLocked?: boolean;
+  decorations?: Artwork[];
+  typeOnly?: boolean;
   id: string;
   layout: CardLayout;
   background: string;
   photo?: string;
+  frame?: { x: number; y: number; width: number; height: number; fit: boolean };
   logo?: {
+    underlay?: boolean;
     src: string;
     name: string;
     x: number;
@@ -76,7 +99,9 @@ export function makeCard(
     size,
     color: "#ffffff",
     bold,
-    fontFamily: source?.texts.find((t) => t.role === role)?.fontFamily,
+    fontFamily:
+      source?.texts.find((t) => t.role === role)?.fontFamily ??
+      (role === "제목" ? "터담 검은고딕" : "터담 나눔고딕"),
   });
   const texts = [text("브랜드", "GOMGOM STUDIO", 68, 27, true)];
   if (layout === "cover")
@@ -149,12 +174,20 @@ export function newDeck(): CardDeck {
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, n));
 export const photoRect = (iw: number, ih: number, c: NewsCard) => {
-  const scale = Math.max(CARD_W / iw, CARD_H / ih) * c.zoom;
+  const box = c.frame ?? {
+    x: 0,
+    y: 0,
+    width: CARD_W,
+    height: CARD_H,
+    fit: false,
+  };
+  const scale =
+    (box.fit ? Math.min : Math.max)(box.width / iw, box.height / ih) * c.zoom;
   const width = iw * scale,
     height = ih * scale;
   return {
-    x: ((CARD_W - width) * c.focalX) / 100,
-    y: ((CARD_H - height) * c.focalY) / 100,
+    x: box.x + ((box.width - width) * c.focalX) / 100,
+    y: box.y + ((box.height - height) * c.focalY) / 100,
     width,
     height,
   };
@@ -179,18 +212,33 @@ export async function ensureCardFonts(card: NewsCard): Promise<string[]> {
 }
 export function layoutText(ctx: CanvasRenderingContext2D, t: CardText) {
   ctx.font = `${t.bold ? "bold" : "normal"} ${t.size}px ${cardFont(t)}`;
+  ctx.letterSpacing = `${t.tracking ?? 0}px`;
   const lines: string[] = [];
   for (const paragraph of t.text.split("\n")) {
     let line = "";
-    for (const char of Array.from(paragraph)) {
-      if (line && ctx.measureText(line + char).width > t.width) {
-        lines.push(line);
-        line = char;
-      } else line += char;
+    const chunks = t.wrapWords
+      ? (paragraph.match(/\S+|\s+/g) ?? [])
+      : [paragraph];
+    for (const chunk of chunks) {
+      if (
+        t.wrapWords &&
+        line &&
+        chunk.trim() &&
+        ctx.measureText(line + chunk).width > t.width
+      ) {
+        lines.push(line.trimEnd());
+        line = "";
+      }
+      for (const char of Array.from(chunk)) {
+        if (line && ctx.measureText(line + char).width > t.width) {
+          lines.push(line);
+          line = t.wrapWords ? char.trimStart() : char;
+        } else line += char;
+      }
     }
     lines.push(line);
   }
-  return { lines, height: lines.length * t.size * 1.35 };
+  return { lines, height: lines.length * t.size * (t.leading ?? 1.35) };
 }
 
 export function imageFrom(src: string): Promise<HTMLImageElement> {
@@ -249,7 +297,15 @@ export async function drawCard(
   // Load before painting so a failed photo never silently exports as a blank background.
   const im = card.photo ? await imageFrom(card.photo) : null;
   const logo = card.logo ? await imageFrom(card.logo.src) : null;
-  paintCard(canvas, card, page, total, im, logo);
+  paintCard(
+    canvas,
+    card,
+    page,
+    total,
+    im,
+    logo,
+    await Promise.all((card.decorations || []).map((a) => imageFrom(a.src))),
+  );
 }
 
 // The interactive preview reuses its decoded photo on every animation frame.
@@ -260,6 +316,7 @@ export function paintCard(
   total: number,
   im: HTMLImageElement | null,
   logo: HTMLImageElement | null = null,
+  extras: HTMLImageElement[] = [],
 ) {
   const ctx = canvas.getContext("2d")!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -267,34 +324,63 @@ export function paintCard(
   ctx.scale(canvas.width / CARD_W, canvas.height / CARD_H);
   ctx.fillStyle = card.background;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
-  if (im) {
+  const backdrop = motif(card.composition, card.seriesColors);
+  if (backdrop) ctx.drawImage(backdrop, 0, 0);
+  if (logo && card.logo?.underlay)
+    ctx.drawImage(
+      logo,
+      card.logo.x,
+      card.logo.y,
+      card.logo.width,
+      card.logo.height,
+    );
+  if (im && !card.typeOnly) {
     const r = photoRect(im.width, im.height, card);
+    ctx.save();
+    if (card.frame) {
+      const f = card.frame;
+      ctx.beginPath();
+      ctx.rect(f.x, f.y, f.width, f.height);
+      ctx.clip();
+    }
     ctx.drawImage(im, r.x, r.y, r.width, r.height);
     ctx.fillStyle = `rgba(0,0,0,${card.shade / 100})`;
-    ctx.fillRect(0, 0, CARD_W, CARD_H);
+    ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.restore();
   }
+  card.decorations?.forEach((a, i) => {
+    if (extras[i]) ctx.drawImage(extras[i], a.x, a.y, a.width, a.height);
+  });
   if (card.layout === "prompt") {
     ctx.fillStyle = "rgba(0,0,0,.35)";
     ctx.fillRect(54, 770, 972, 430);
   }
   ctx.fillStyle = card.accent;
-  ctx.fillRect(80, 465, 100, 8);
+  if (!card.frame) ctx.fillRect(80, 465, 100, 8);
+  else if (card.layout !== "cover") ctx.fillRect(56, 1104, 968, 3);
   for (const t of card.texts) {
     const { lines } = layoutText(ctx, t);
     ctx.fillStyle = t.color;
     ctx.textBaseline = "top";
     lines.forEach((line, i) =>
-      ctx.fillText(line, textLineX(ctx, t, line), t.y + i * t.size * 1.35),
+      ctx.fillText(
+        line,
+        textLineX(ctx, t, line),
+        t.y + i * t.size * (t.leading ?? 1.35),
+      ),
     );
   }
+  ctx.letterSpacing = "0px";
   ctx.font = `24px ${CARD_FONT}`;
+  ctx.textBaseline = "top";
   ctx.fillStyle = card.accent;
-  ctx.fillText(
-    `${String(page).padStart(2, "0")} / ${String(total).padStart(2, "0")}`,
-    870,
-    1270,
-  );
-  if (logo && card.logo)
+  if (!card.frame)
+    ctx.fillText(
+      `${String(page).padStart(2, "0")} / ${String(total).padStart(2, "0")}`,
+      870,
+      1270,
+    );
+  if (logo && card.logo && !card.logo.underlay)
     ctx.drawImage(
       logo,
       card.logo.x,
@@ -308,7 +394,9 @@ export function paintCard(
 export function textOverflow(card: NewsCard) {
   const ctx = document.createElement("canvas").getContext("2d")!;
   return card.texts.some(
-    (t) => t.x + t.width > CARD_W || t.y + layoutText(ctx, t).height > 1230,
+    (t) =>
+      t.x + t.width > CARD_W ||
+      t.y + layoutText(ctx, t).height > (card.logo?.underlay ? CARD_H : 1230),
   );
 }
 
@@ -362,28 +450,60 @@ export async function cardLayers(
       z: z++,
     });
   rect(0, 0, CARD_W, CARD_H, card.background);
-  if (card.photo) {
-    const im = await imageFrom(card.photo);
-    const r = photoRect(im.width, im.height, card);
-    const scale = r.width / im.width;
+  const backdrop = motif(card.composition, card.seriesColors);
+  if (backdrop)
     images.push({
       id: cardId(),
-      src: card.photo,
+      src: backdrop.toDataURL(),
+      promptHint: "프리셋 배경",
       x,
       y,
       width: CARD_W,
       height: CARD_H,
       rotation: 0,
       z: z++,
-      cropX: -r.x / scale / im.width,
-      cropY: -r.y / scale / im.height,
-      cropWidth: CARD_W / scale / im.width,
-      cropHeight: CARD_H / scale / im.height,
     });
-    rect(0, 0, CARD_W, CARD_H, "#000000", card.shade / 100);
+  const underlayZ = card.logo?.underlay ? z++ : undefined;
+  if (card.photo && !card.typeOnly) {
+    const im = await imageFrom(card.photo);
+    const r = photoRect(im.width, im.height, card);
+    const scale = r.width / im.width;
+    const f = card.frame ?? { x: 0, y: 0, width: CARD_W, height: CARD_H };
+    const left = Math.max(r.x, f.x),
+      top = Math.max(r.y, f.y);
+    const width = Math.min(r.x + r.width, f.x + f.width) - left;
+    const height = Math.min(r.y + r.height, f.y + f.height) - top;
+    images.push({
+      id: cardId(),
+      src: card.photo,
+      x: x + left,
+      y: y + top,
+      width,
+      height,
+      rotation: 0,
+      z: z++,
+      cropX: (left - r.x) / scale / im.width,
+      cropY: (top - r.y) / scale / im.height,
+      cropWidth: width / scale / im.width,
+      cropHeight: height / scale / im.height,
+    });
+    rect(left, top, width, height, "#000000", card.shade / 100);
   }
+  for (const a of card.decorations || [])
+    images.push({
+      id: cardId(),
+      src: a.src,
+      promptHint: a.name,
+      x: x + a.x,
+      y: y + a.y,
+      width: a.width,
+      height: a.height,
+      rotation: 0,
+      z: z++,
+    });
   if (card.layout === "prompt") rect(54, 770, 972, 430, "#000000", 0.35);
-  rect(80, 465, 100, 8, card.accent);
+  if (!card.frame) rect(80, 465, 100, 8, card.accent);
+  else if (card.layout !== "cover") rect(56, 1104, 968, 3, card.accent);
   const ctx = document.createElement("canvas").getContext("2d")!;
   for (const t of card.texts) {
     // One native text layer per visible line preserves the exact wrapping and line spacing.
@@ -392,8 +512,9 @@ export async function cardLayers(
         id: cardId(),
         text: line,
         x: x + textLineX(ctx, t, line),
-        y: y + t.y + i * t.size * 1.35,
+        y: y + t.y + i * t.size * (t.leading ?? 1.35),
         fontSize: t.size,
+        letterSpacing: t.tracking,
         fill: t.color,
         fontFamily: cardFont(t),
         bold: t.bold,
@@ -402,17 +523,18 @@ export async function cardLayers(
       }),
     );
   }
-  texts.push({
-    id: cardId(),
-    text: `${String(page).padStart(2, "0")} / ${String(total).padStart(2, "0")}`,
-    x: x + 870,
-    y: y + 1270,
-    fontSize: 24,
-    fill: card.accent,
-    fontFamily: "Malgun Gothic",
-    rotation: 0,
-    z: z++,
-  });
+  if (!card.frame)
+    texts.push({
+      id: cardId(),
+      text: `${String(page).padStart(2, "0")} / ${String(total).padStart(2, "0")}`,
+      x: x + 870,
+      y: y + 1270,
+      fontSize: 24,
+      fill: card.accent,
+      fontFamily: "Malgun Gothic",
+      rotation: 0,
+      z: z++,
+    });
   if (card.logo)
     images.push({
       id: cardId(),
@@ -423,7 +545,7 @@ export async function cardLayers(
       width: card.logo.width,
       height: card.logo.height,
       rotation: 0,
-      z: z++,
+      z: underlayZ ?? z++,
     });
   return { images, shapes, texts };
 }
@@ -450,8 +572,50 @@ export function parseDeck(value: unknown): CardDeck {
     if (
       !c ||
       !Object.hasOwn(CARD_LAYOUTS, c.layout) ||
+      (c.seriesColors !== undefined &&
+        (!c.seriesColors ||
+          ![
+            c.seriesColors.ink,
+            c.seriesColors.back,
+            c.seriesColors.accent,
+          ].every(color))) ||
+      [c.purpose, c.composition].some(
+        (v) => v !== undefined && (typeof v !== "string" || v.length > 40),
+      ) ||
+      (c.photoLocked !== undefined && typeof c.photoLocked !== "boolean") ||
+      (c.decorations !== undefined &&
+        (!Array.isArray(c.decorations) ||
+          c.decorations.length > 12 ||
+          c.decorations.some(
+            (a: Artwork) =>
+              !a ||
+              (a.markId !== undefined &&
+                (typeof a.markId !== "string" ||
+                  !a.markId ||
+                  a.markId.length > 100)) ||
+              typeof a.name !== "string" ||
+              a.name.length > 160 ||
+              typeof a.src !== "string" ||
+              a.src.length > 12000000 ||
+              !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(
+                a.src,
+              ) ||
+              !num(a.x, 0, 1080) ||
+              !num(a.y, 0, 1350) ||
+              !num(a.width, 1, 1080 - a.x) ||
+              !num(a.height, 1, 1350 - a.y) ||
+              (a.locked !== undefined && typeof a.locked !== "boolean"),
+          ))) ||
+      (c.typeOnly !== undefined && typeof c.typeOnly !== "boolean") ||
       !color(c.background) ||
       !color(c.accent) ||
+      (c.frame !== undefined &&
+        (!c.frame ||
+          typeof c.frame.fit !== "boolean" ||
+          !num(c.frame.x, 0, CARD_W) ||
+          !num(c.frame.y, 0, CARD_H) ||
+          !num(c.frame.width, 1, CARD_W - c.frame.x) ||
+          !num(c.frame.height, 1, CARD_H - c.frame.y))) ||
       !num(c.shade, 0, 85) ||
       !num(c.zoom, 1, 3) ||
       !num(c.focalX, 0, 100) ||
@@ -489,11 +653,15 @@ export function parseDeck(value: unknown): CardDeck {
         t.text.length > 2000 ||
         typeof t.role !== "string" ||
         typeof t.bold !== "boolean" ||
+        (t.locked !== undefined && typeof t.locked !== "boolean") ||
+        (t.wrapWords !== undefined && typeof t.wrapWords !== "boolean") ||
         !color(t.color) ||
         !num(t.x, 0, 1000) ||
         !num(t.y, 0, 1250) ||
         !num(t.width, 80, 1000) ||
         !num(t.size, 16, 140) ||
+        (t.tracking !== undefined && !num(t.tracking, -5, 20)) ||
+        (t.leading !== undefined && !num(t.leading, 1, 2.2)) ||
         (t.align !== undefined &&
           !["left", "center", "right"].includes(t.align))
       )

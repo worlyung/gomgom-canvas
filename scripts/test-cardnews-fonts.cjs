@@ -16,7 +16,7 @@ const out=process.env.CARDNEWS_TEST_OUTPUT;if(!out)throw Error('CARDNEWS_TEST_OU
  const open=async deck=>{await page.locator('input[type=file][accept=".json"]').setInputFiles({name:'font.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(deck))});await page.getByText('작업 파일을 열었어요. 글씨와 사진을 다시 수정할 수 있어요.',{exact:true}).waitFor();};
  try{
   await page.goto(process.env.CARDNEWS_TEST_URL||'http://127.0.0.1:3009');await click('카드뉴스 만들기');await open(fixture);
-  await page.waitForFunction(()=>document.querySelectorAll('select[aria-label="카드뉴스 글꼴"] option').length>5);
+  await page.waitForFunction(()=>document.querySelectorAll('select[aria-label="카드뉴스 글꼴"] optgroup[label^="내 PC"] option').length>5);
   const picker=page.getByLabel('카드뉴스 글꼴',{exact:true});
   const names=await picker.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
   const titleFont=['휴먼명조','나눔명조','궁서','바탕','Georgia'].find(n=>names.includes(n));assert(titleFont,'A contrasting installed font is required');

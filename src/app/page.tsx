@@ -72,6 +72,8 @@ import { NoteInlineEditor } from "@/components/note-inline-editor";
 import { ToolPalette } from "@/components/tool-palette";
 import { BoardPanel, type BoardMeta } from "@/components/board-panel";
 import { loadBoard, saveBoard } from "@/lib/board-sync";
+import type { EventDesign } from "@/lib/event-kit";
+import { PrintAssets } from "@/components/print-assets";
 import { splitPoster } from "@/lib/nano-poster-layers";
 import { StudioWorkbench } from "@/components/studio-workbench";
 import {
@@ -348,6 +350,14 @@ export default function OverlayPage() {
     imageQuality,
   ]);
   const [cardnewsStudioOpen, setCardnewsStudioOpen] = useState(false);
+  const [carouselSource, setCarouselSource] = useState<string>();
+  const [eventDesign, setEventDesign] = useState<EventDesign>();
+  const [printDesign, setPrintDesign] = useState<EventDesign>();
+  const [printHidden, setPrintHidden] = useState(false);
+  const [printPanels, setPrintPanels] = useState<
+    { x: number; y: number; w: number; h: number }[]
+  >([]);
+  const printDrag = useRef<((x: number, y: number) => void) | null>(null);
   const [mapStudioOpen, setMapStudioOpen] = useState(false);
   const [cardnewsMounted, setCardnewsMounted] = useState(false);
   const [boardId, setBoardId] = useState<string | null>(null);
@@ -1179,6 +1189,7 @@ export default function OverlayPage() {
         }
         if (element.type === "text") {
           restoredTexts.push({
+            posterSheet: element.posterSheet,
             id: element.id,
             hidden: element.hidden,
             locked: element.locked,
@@ -1206,6 +1217,7 @@ export default function OverlayPage() {
           const imageData = await canvasStorage.getImage(element.imageId);
           if (imageData) {
             loadedImages.push({
+              posterSheet: element.posterSheet,
               id: element.id,
               hidden: element.hidden,
               locked: element.locked,
@@ -1757,6 +1769,18 @@ export default function OverlayPage() {
         x: e.clientX - rect.left,
         y: e.clientY - rect.top,
       };
+      if (
+        printDrag.current &&
+        turdam &&
+        e.dataTransfer.types.includes("application/x-event-design")
+      ) {
+        const x = (dropPosition.x - viewport.x) / viewport.scale,
+          y = (dropPosition.y - viewport.y) / viewport.scale,
+          b = turdam.board;
+        if (x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)
+          printDrag.current(x, y);
+        return;
+      }
       handleFileUpload(e.dataTransfer.files, dropPosition);
     } else {
       handleFileUpload(e.dataTransfer.files);
@@ -2552,7 +2576,15 @@ export default function OverlayPage() {
   };
 
   // 이미지 대상 액션 한 곳 — 왼쪽 도구 팔레트와 우클릭 메뉴가 같이 쓴다
+  const openCarousel = () => {
+    const source = images.find((i) => i.id === selectedIds[0]);
+    if (!source) return;
+    setCarouselSource(source.src);
+    setCardnewsMounted(true);
+    setCardnewsStudioOpen(true);
+  };
   const handleEditAction = (action: string) => {
+    if (action === "carousel") return openCarousel();
     if (action === "cardnews") setCardnewsOpen(true);
     else if (action === "removebg") removeBgForSelected();
     else if (action === "cutout") cutoutForSelected();
@@ -3227,7 +3259,28 @@ export default function OverlayPage() {
           { id, src: image, x, y: 0, width: w, height: h, rotation: 0 },
         ]);
       setSelectedIds(image ? [id] : []);
-      const isRender = event.data.kind === "render";
+      const design: EventDesign | undefined = event.data.design;
+      if (design) {
+        setPrintDesign(design);
+        if (Array.isArray(event.data.panels)) setPrintPanels(event.data.panels);
+        const k = design.identity;
+        event.data.brief = [
+          name + " 디자인",
+          k.title,
+          k.date,
+          k.venue,
+          k.tagline,
+          k.intro,
+          k.story,
+          k.mood,
+          k.font,
+          k.ink,
+          k.gold,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      const isRender = event.data.kind === "render" || !!design;
       setArtboard(isRender ? board : null);
       setTurdamSource(isRender ? "board" : "image");
       setViewport(fitArtboard(board, canvasSize.width, canvasSize.height));
@@ -3351,6 +3404,10 @@ export default function OverlayPage() {
   const editPosterLayers = async () => {
     const source = images.find((i) => i.id === selectedIds[0]);
     if (!source || splittingPoster) return;
+    if (source.posterSheet) {
+      openPosterFocus(source);
+      return;
+    }
     setSplittingPoster(true);
     try {
       const left = Math.max(...images.map((i) => i.x + i.width)) + 32;
@@ -3369,6 +3426,12 @@ export default function OverlayPage() {
       setImages((prev) => [...prev, ...result.images]);
       setTexts((prev) => [...prev, ...result.texts]);
       setSelectedIds([(result.texts[0] || result.images[0]).id]);
+      setFocusDocument({
+        bounds: result.posterSheet,
+        images: result.images,
+        texts: result.texts,
+        shapes: [],
+      });
       setViewport((v) => ({
         ...v,
         x: canvasSize.width / 2 - (left + source.width / 2) * v.scale,
@@ -3390,7 +3453,18 @@ export default function OverlayPage() {
     }
   };
 
-  const openPosterFocus = (image: PlacedImage) => {
+  const openPosterFocus = (image: PlacedImage | PlacedText) => {
+    const sheet = image.posterSheet;
+    if (sheet) {
+      setFocusDocument({
+        bounds: sheet,
+        images: images.filter((i) => i.posterSheet?.id === sheet.id),
+        texts: texts.filter((t) => t.posterSheet?.id === sheet.id),
+        shapes: [],
+      });
+      return;
+    }
+    if (!("src" in image)) return;
     const node = stageRef.current?.findOne(`#${image.id}`);
     const imageBounds =
       node?.getClientRect({ relativeTo: node.getLayer()! }) || image;
@@ -4155,10 +4229,69 @@ export default function OverlayPage() {
     >
       {focusDocument && (
         <PosterFocusEditor
+          key={
+            "pixelWidth" in focusDocument.bounds
+              ? focusDocument.bounds.id
+              : "single"
+          }
+          siblings={Array.from(
+            new Map(
+              [...images, ...texts].flatMap((i) =>
+                i.posterSheet?.collectionId &&
+                "collectionId" in focusDocument.bounds &&
+                i.posterSheet.collectionId === focusDocument.bounds.collectionId
+                  ? [[i.posterSheet.id, i.posterSheet] as const]
+                  : [],
+              ),
+            ).values(),
+          ).sort((a, b) => a.y - b.y || a.x - b.x)}
+          onKit={(design) => {
+            setEventDesign(design);
+            setCarouselSource(design.art);
+            setCardnewsMounted(true);
+            setCardnewsStudioOpen(true);
+          }}
           initial={focusDocument}
-          onFinish={(result) => {
+          onComposite={async (src) => {
+            const id = "img-" + crypto.randomUUID();
+            await canvasStorage.saveImage(src, id);
+            const { y, width, height } = focusDocument.bounds;
+            const x =
+              Math.max(
+                focusDocument.bounds.x + width,
+                ...images.map((i) => i.x + i.width),
+                ...shapes.map((i) => i.x + i.width),
+              ) + 32;
+            saveToHistory();
+            setImages((prev) => [
+              ...prev,
+              {
+                id,
+                src,
+                x,
+                y,
+                width,
+                height,
+                rotation: 0,
+                promptHint: "포스터 완성본",
+                z: Math.max(0, ...orderedLayers.map((e) => e.z)) + 1,
+              },
+            ]);
+            setSelectedIds([id]);
+            setViewport((v) => ({
+              ...v,
+              x: canvasSize.width / 2 - (x + width / 2) * v.scale,
+              y: canvasSize.height / 2 - (y + height / 2) * v.scale,
+            }));
+          }}
+          onFinish={(result, nextSheet) => {
+            const next = nextSheet
+              ? images.find((i) => i.posterSheet?.id === nextSheet) ||
+                texts.find((i) => i.posterSheet?.id === nextSheet)
+              : undefined;
             if (result === focusDocument) {
-              setFocusDocument(null);
+              if (next) openPosterFocus(next);
+              else setFocusDocument(null);
               return;
             }
             saveToHistory();
@@ -4188,21 +4321,56 @@ export default function OverlayPage() {
               ...result.shapes,
             ]);
             setVideos((prev) => prev.map(stamp));
-            setFocusDocument(null);
+            if (next) openPosterFocus(next);
+            else setFocusDocument(null);
           }}
         />
       )}
-      {turdam && (
+      {turdam && printDesign && (
+        <Button
+          size="sm"
+          className="fixed right-4 bottom-14 z-50"
+          onClick={() => setPrintHidden((v) => !v)}
+        >
+          {printHidden ? "인쇄물 열기" : "인쇄물 접기"}
+        </Button>
+      )}
+      {turdam && !printHidden && (
         <div
           role="region"
           aria-label="터담 디자인 연결"
           className="studio-turdam"
+          style={
+            printDesign
+              ? { maxHeight: "calc(100dvh - 180px)", overflow: "auto" }
+              : undefined
+          }
         >
           <div className="flex items-start gap-4">
             <div className="min-w-0 flex-1">
               <strong className="text-sm">{turdam.name}에 디자인 적용</strong>
+              {printDesign && turdamSource === "board" && (
+                <PrintAssets
+                  panels={printPanels}
+                  drag={printDrag}
+                  design={printDesign}
+                  board={turdam.board}
+                  insert={async (item) => {
+                    if ("src" in item)
+                      await canvasStorage.saveImage(item.src, item.id);
+                    saveToHistory();
+                    const z = Math.max(0, ...orderedLayers.map((l) => l.z)) + 1;
+                    if ("src" in item)
+                      setImages((prev) => [...prev, { ...item, z }]);
+                    else setTexts((prev) => [...prev, { ...item, z }]);
+                    setSelectedIds([]);
+                  }}
+                />
+              )}
               <p className="mt-1 text-xs">
-                이미지는 어디에 놓여 있어도 바로 사용할 수 있어요.
+                {printDesign
+                  ? "레이어를 선택해 수정할 때는 인쇄물 창을 접으세요."
+                  : "이미지는 어디에 놓여 있어도 바로 사용할 수 있어요."}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button
@@ -4686,6 +4854,26 @@ export default function OverlayPage() {
                     </Layer>
                   </Stage>
                 )}
+                {turdam &&
+                  artboard === turdam.board &&
+                  !isBaking &&
+                  printPanels.map((p, j) => (
+                    <div
+                      key={j}
+                      aria-hidden
+                      className="pointer-events-none absolute border border-dashed border-cyan-600/60"
+                      style={{
+                        left:
+                          viewport.x +
+                          (artboard.x + p.x * artboard.width) * viewport.scale,
+                        top:
+                          viewport.y +
+                          (artboard.y + p.y * artboard.height) * viewport.scale,
+                        width: p.w * artboard.width * viewport.scale,
+                        height: p.h * artboard.height * viewport.scale,
+                      }}
+                    />
+                  ))}
                 {isCanvasReady && revisionLinksVisible && !isBaking && (
                   <RevisionLinks images={images} viewport={viewport} />
                 )}
@@ -4971,23 +5159,30 @@ export default function OverlayPage() {
                     {(() => {
                       const sel = texts.find((t) => selectedIds.includes(t.id));
                       return sel ? (
-                        <TextToolbar
-                          item={sel}
-                          onChange={(patch) =>
-                            setTexts((prev) =>
-                              prev.map((t) =>
-                                t.id === sel.id ? { ...t, ...patch } : t,
-                              ),
-                            )
-                          }
-                          onDelete={() => {
-                            saveToHistory();
-                            setTexts((prev) =>
-                              prev.filter((t) => t.id !== sel.id),
-                            );
-                            setSelectedIds([]);
-                          }}
-                        />
+                        <>
+                          {sel.posterSheet && (
+                            <Button onClick={() => openPosterFocus(sel)}>
+                              레이어 편집 계속하기
+                            </Button>
+                          )}
+                          <TextToolbar
+                            item={sel}
+                            onChange={(patch) =>
+                              setTexts((prev) =>
+                                prev.map((t) =>
+                                  t.id === sel.id ? { ...t, ...patch } : t,
+                                ),
+                              )
+                            }
+                            onDelete={() => {
+                              saveToHistory();
+                              setTexts((prev) =>
+                                prev.filter((t) => t.id !== sel.id),
+                              );
+                              setSelectedIds([]);
+                            }}
+                          />
+                        </>
                       ) : null;
                     })()}
                   </div>
@@ -5869,7 +6064,11 @@ export default function OverlayPage() {
                       onClick={editPosterLayers}
                       disabled={splittingPoster}
                     >
-                      {splittingPoster ? "레이어 분리 중…" : "레이어로 편집"}
+                      {images.find((i) => i.id === selectedIds[0])?.posterSheet
+                        ? "레이어 편집 계속하기"
+                        : splittingPoster
+                          ? "레이어 분리 중…"
+                          : "레이어로 편집"}
                     </DropdownMenuItem>
                     {images.find((image) => image.id === selectedIds[0])
                       ?.generation?.prompt && (
@@ -5918,6 +6117,9 @@ export default function OverlayPage() {
                       ⬜ 정사각 전개 (SNS 피드)
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={openCarousel}>
+                      이 이미지로 카드뉴스 만들기
+                    </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => setCardnewsOpen(true)}>
                       🗂 카드뉴스 — 표지 스타일로 페이지 생성
                     </DropdownMenuItem>
@@ -6103,7 +6305,13 @@ export default function OverlayPage() {
           {cardnewsMounted && (
             <CardnewsStudio
               open={cardnewsStudioOpen}
-              onClose={() => setCardnewsStudioOpen(false)}
+              carouselSource={carouselSource}
+              eventDesign={eventDesign}
+              onClose={() => {
+                setCardnewsStudioOpen(false);
+                setCarouselSource(undefined);
+                setEventDesign(undefined);
+              }}
               images={images}
               onImport={async (deck: CardDeck) => {
                 const right = Math.max(
@@ -6234,20 +6442,27 @@ export default function OverlayPage() {
             ) && (
               <div className="studio-properties">
                 <h2>선택한 이미지</h2>
-                <Button
-                  onClick={editPosterLayers}
-                  disabled={splittingPoster}
-                  title="나노바나나 3로 편집용 사본 생성 · API 비용 발생"
-                >
-                  {splittingPoster ? "레이어 분리 중…" : "레이어로 편집"}
+                <Button onClick={openCarousel}>
+                  이 이미지로 카드뉴스 만들기
                 </Button>
+                {!images.find((i) => i.id === selectedIds[0])?.posterSheet && (
+                  <Button
+                    onClick={editPosterLayers}
+                    disabled={splittingPoster}
+                    title="나노바나나 3로 편집용 사본 생성 · API 비용 발생"
+                  >
+                    {splittingPoster ? "레이어 분리 중…" : "레이어로 편집"}
+                  </Button>
+                )}
                 <Button
                   onClick={() => {
                     const image = images.find((i) => i.id === selectedIds[0]);
                     if (image) openPosterFocus(image);
                   }}
                 >
-                  크게 열어 집중 편집
+                  {images.find((i) => i.id === selectedIds[0])?.posterSheet
+                    ? "레이어 편집 계속하기"
+                    : "크게 열어 집중 편집"}
                 </Button>
                 <p>이 이미지로 새 시안을 만들거나 편집하세요.</p>
                 {getPosterLayout(
