@@ -72,7 +72,8 @@ export function TextToolbar({ item, onChange, onDelete }: Props) {
       .catch(() => setFontStatus("저장한 폰트를 읽지 못했습니다."));
   }, []);
   // 이 PC 폰트 목록 (P3). 한 번만 받는다
-  const [localFonts, setLocalFonts] = useState<LocalFont[]>([]);
+  const [pcFonts, setLocalFonts] = useState<LocalFont[] | null>(null);
+  const localFonts = pcFonts ?? [];
   useEffect(() => {
     listLocalFonts().then(setLocalFonts);
   }, []);
@@ -101,7 +102,7 @@ export function TextToolbar({ item, onChange, onDelete }: Props) {
         <Select
           value={item.fontFamily}
           onValueChange={(v) => {
-            onChange({ fontFamily: v });
+            onChange({ fontFamily: v, fontWeight: undefined });
             const fam = familyFromValue(v);
             if (fam) ensureLocalFont(fam); // 내려받아지면 page 쪽에서 다시 그린다
           }}
@@ -144,7 +145,8 @@ export function TextToolbar({ item, onChange, onDelete }: Props) {
             )}
             {!known && curFamily && (
               <SelectItem value={item.fontFamily}>
-                {curFamily} (이 PC에 없음)
+                {curFamily}
+                {pcFonts ? " (이 PC에 없음)" : ""}
               </SelectItem>
             )}
           </SelectContent>
@@ -178,7 +180,7 @@ export function TextToolbar({ item, onChange, onDelete }: Props) {
           variant={item.bold ? "secondary" : "ghost"}
           size="sm"
           className="h-7 w-7 p-0 text-xs font-bold"
-          onClick={() => onChange({ bold: !item.bold })}
+          onClick={() => onChange({ bold: !item.bold, fontWeight: undefined })}
           title="굵게"
         >
           B
@@ -265,7 +267,7 @@ export function TextToolbar({ item, onChange, onDelete }: Props) {
           {fontStatus}
         </p>
       )}
-      {!known && curFamily && (
+      {pcFonts && !known && curFamily && (
         <p className="text-xs text-amber-600">
           이 글꼴이 없어 대체 글꼴로 표시됩니다. 원래 폰트 파일을 넣어 주세요.
         </p>

@@ -63,6 +63,7 @@ export const textToCanvasElement = (t: PlacedText): CanvasElement => ({
   shadowBlur: t.shadowBlur,
   shadowOffset: t.shadowOffset,
   bold: t.bold,
+  fontWeight: t.fontWeight,
   align: t.align,
   stroke: t.stroke,
 });

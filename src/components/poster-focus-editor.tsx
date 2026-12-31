@@ -109,15 +109,18 @@ export function PosterFocusEditor({
   onKit,
   siblings,
   onComposite,
+  onSave,
   onFinish,
 }: {
   initial: FocusDocument;
   onKit?: (design: EventDesign) => void;
   siblings?: PosterSheet[];
   onComposite: (src: string) => Promise<void>;
+  onSave?: (doc: FocusDocument) => Promise<boolean>;
   onFinish: (result: FocusDocument, nextSheet?: string) => void;
 }) {
   const [doc, setDoc] = useState(initial);
+  const [saved, setSaved] = useState<FocusDocument | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const selected = selection.length === 1 ? selection[0] : "";
   function setSelected(id: string, extend = false) {
@@ -166,7 +169,7 @@ export function PosterFocusEditor({
     };
     doc.texts.forEach((t) => {
       const f = familyFromValue(t.fontFamily);
-      if (f) ensureLocalFont(f).then(redraw);
+      if (f) ensureLocalFont(f, !!t.fontWeight).then(redraw);
     });
     document.fonts.addEventListener("loadingdone", redraw);
     document.addEventListener("gomgom-font-loaded", redraw);
@@ -436,7 +439,10 @@ export function PosterFocusEditor({
       >
         <header className="flex flex-wrap items-center gap-3 border-b px-5 py-3 pr-14">
           <div className="mr-auto">
-            <DialogTitle>포스터 집중 편집</DialogTitle>
+            <DialogTitle className="max-w-[44vw] truncate">
+              포스터 집중 편집
+              {onSave && sheet?.formatName ? " · " + sheet.formatName : ""}
+            </DialogTitle>
             <DialogDescription>
               글자와 요소를 직접 수정하세요. 돌아가면 전체 캔버스에 반영됩니다.
             </DialogDescription>
@@ -451,6 +457,22 @@ export function PosterFocusEditor({
           >
             되돌리기
           </Button>
+          {onSave && (
+            <Button
+              variant="outline"
+              disabled={busy || reviewing || waiting || saved === doc}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  if (await onSave(doc)) setSaved(doc);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {saved === doc ? "저장 완료" : "작업판 저장"}
+            </Button>
+          )}
           <Button
             disabled={busy || reviewing}
             onClick={() => void output(true)}

@@ -42,6 +42,7 @@ interface CanvasElement {
   shadowBlur?: number;
   shadowOffset?: number;
   bold?: boolean;
+  fontWeight?: number;
   align?: "left" | "center" | "right";
   stroke?: string;
   // 도형·메모용

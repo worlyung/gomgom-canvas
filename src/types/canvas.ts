@@ -54,6 +54,7 @@ export interface PlacedText {
   fill: string;
   fontFamily: string;
   bold?: boolean;
+  fontWeight?: number;
   rotation: number;
   align?: "left" | "center" | "right";
   stroke?: string; // 테두리(밝은 배경 위 흰 글자 등)

@@ -46,7 +46,13 @@ export function CanvasText({
         fontSize={item.fontSize}
         fill={item.fill}
         fontFamily={item.fontFamily}
-        fontStyle={item.bold ? "bold" : "normal"}
+        fontStyle={
+          item.fontWeight
+            ? String(item.fontWeight)
+            : item.bold
+              ? "bold"
+              : "normal"
+        }
         align={item.align || "left"}
         stroke={item.stroke}
         strokeWidth={

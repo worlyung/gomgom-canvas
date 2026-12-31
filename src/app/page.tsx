@@ -72,6 +72,7 @@ import { NoteInlineEditor } from "@/components/note-inline-editor";
 import { ToolPalette } from "@/components/tool-palette";
 import { BoardPanel, type BoardMeta } from "@/components/board-panel";
 import { loadBoard, saveBoard } from "@/lib/board-sync";
+import { posterWindow, receivePoster } from "@/lib/poster-transfer";
 import type { EventDesign } from "@/lib/event-kit";
 import { PrintAssets } from "@/components/print-assets";
 import { splitPoster } from "@/lib/nano-poster-layers";
@@ -298,6 +299,7 @@ export default function OverlayPage() {
   const [studioExtras, setStudioExtras] = useState<StudioExtras>(emptyExtras);
   const [extrasLoaded, setExtrasLoaded] = useState(false);
   useEffect(() => {
+    if (posterWindow()) return;
     loadStudioExtras()
       .then((data) => {
         if (data) {
@@ -1067,6 +1069,7 @@ export default function OverlayPage() {
 
   // Save current state to storage
   const saveToStorage = useCallback(async () => {
+    if (posterWindow()) return;
     const revision = ++saveRevision.current;
     try {
       setIsSaving(true);
@@ -1141,7 +1144,9 @@ export default function OverlayPage() {
   // Load state from storage
   const loadFromStorage = useCallback(async () => {
     try {
-      const canvasState = canvasStorage.getCanvasState();
+      const canvasState = posterWindow()
+        ? null
+        : canvasStorage.getCanvasState();
       if (!canvasState) {
         setIsStorageLoaded(true);
         return;
@@ -1208,6 +1213,7 @@ export default function OverlayPage() {
             shadowBlur: element.shadowBlur,
             shadowOffset: element.shadowOffset,
             bold: element.bold,
+            fontWeight: element.fontWeight,
             align: element.align,
             stroke: element.stroke,
           });
@@ -2252,21 +2258,28 @@ export default function OverlayPage() {
     }
   };
 
-  const doSaveBoard = async (id: string, name: string, force = false) => {
+  const doSaveBoard = async (
+    id: string,
+    name: string,
+    force = false,
+    editing?: FocusDocument,
+  ): Promise<boolean> => {
     setBoardBusy("저장 중…");
     try {
+      const update =
+        editing && focusDocument ? focusLayers(focusDocument, editing) : null;
       const meta = await saveBoard({
         boardId: id,
         name,
         myName,
         knownUpdatedAt: force ? undefined : boardUpdatedAt,
-        images,
-        texts,
-        shapes,
+        images: update ? update.images(images) : images,
+        texts: update ? update.texts(texts) : texts,
+        shapes: update ? update.shapes(shapes) : shapes,
         notes,
         viewport,
         artboard,
-        videos,
+        videos: update ? update.videos(videos) : videos,
         extras: {
           ...studioExtras,
           settings: {
@@ -2283,7 +2296,8 @@ export default function OverlayPage() {
       setBoardName(meta.name);
       setBoardUpdatedAt(meta.updatedAt);
       setBoardRefresh((n) => n + 1);
-      toast({ title: `"${meta.name}" 저장 완료` });
+      if (!editing) toast({ title: `"${meta.name}" 저장 완료` });
+      return true;
     } catch (e) {
       const conflict = (e as Error & { conflict?: boolean }).conflict;
       if (conflict) {
@@ -2294,8 +2308,7 @@ export default function OverlayPage() {
 그래도 내 것으로 덮어쓸까요? (상대 작업이 사라집니다)`,
           )
         ) {
-          await doSaveBoard(id, name, true);
-          return;
+          return doSaveBoard(id, name, true, editing);
         }
         toast({
           title: "저장하지 않았습니다",
@@ -2308,59 +2321,153 @@ export default function OverlayPage() {
           variant: "destructive",
         });
       }
+      return false;
     } finally {
       setBoardBusy("");
     }
   };
 
-  const openBoard = async (b: BoardMeta) => {
-    setBoardBusy("불러오는 중…");
-    try {
-      const data = await loadBoard(b.id);
-      saveToHistory();
-      setImages(data.images);
-      setVideos(data.videos);
-      if (data.extras) {
-        setStudioExtras(data.extras);
-        setGenerationSettings((s) => ({
-          ...s,
-          prompt: data.extras!.settings.prompt,
-        }));
-        setImageSize(data.extras.settings.size);
-        setImageQuality(data.extras.settings.quality);
-        if (
-          ["openai", "gemini", "grok"].includes(data.extras.settings.provider)
-        )
-          setProviderId(data.extras.settings.provider as ProviderId);
-        if (data.extras.settings.provider === "gemini")
-          setGeminiModel(data.extras.settings.model);
-        else if (data.extras.settings.model)
-          setOpenaiModel(validOpenAIModel(data.extras.settings.model));
-      } else setStudioExtras(emptyExtras());
-      setTexts(data.texts);
-      setShapes(data.shapes);
-      setNotes(data.notes);
-      setViewport(data.viewport);
-      setArtboard(data.artboard ?? null);
-      setSelectedIds([]);
-      setBoardId(b.id);
-      setBoardName(data.meta.name);
-      setBoardUpdatedAt(data.meta.updatedAt);
-      setBoardOpen(false);
-      toast({
-        title: `"${data.meta.name}" 열었어요`,
-        description: `마지막 저장: ${data.meta.updatedBy}`,
-      });
-    } catch (e) {
-      toast({
-        title: "불러오기 실패",
-        description: e instanceof Error ? e.message : "알 수 없는 오류",
-        variant: "destructive",
-      });
-    } finally {
-      setBoardBusy("");
+  const openBoard = useCallback(
+    async (b: Pick<BoardMeta, "id">, focus = false) => {
+      setBoardBusy("불러오는 중…");
+      try {
+        const data = await loadBoard(b.id);
+        if (focus) {
+          const sheet = [...data.images, ...data.texts].find(
+            (i) => i.posterSheet,
+          )?.posterSheet;
+          if (sheet)
+            setFocusDocument({
+              bounds: sheet,
+              images: data.images.filter((i) => i.posterSheet?.id === sheet.id),
+              texts: data.texts.filter((i) => i.posterSheet?.id === sheet.id),
+              shapes: [],
+            });
+        }
+        saveToHistory();
+        setImages(data.images);
+        setVideos(data.videos);
+        if (data.extras) {
+          setStudioExtras(data.extras);
+          setGenerationSettings((s) => ({
+            ...s,
+            prompt: data.extras!.settings.prompt,
+          }));
+          setImageSize(data.extras.settings.size);
+          setImageQuality(data.extras.settings.quality);
+          if (
+            ["openai", "gemini", "grok"].includes(data.extras.settings.provider)
+          )
+            setProviderId(data.extras.settings.provider as ProviderId);
+          if (data.extras.settings.provider === "gemini")
+            setGeminiModel(data.extras.settings.model);
+          else if (data.extras.settings.model)
+            setOpenaiModel(validOpenAIModel(data.extras.settings.model));
+        } else setStudioExtras(emptyExtras());
+        setTexts(data.texts);
+        setShapes(data.shapes);
+        setNotes(data.notes);
+        setViewport(data.viewport);
+        setArtboard(data.artboard ?? null);
+        setSelectedIds([]);
+        setBoardId(b.id);
+        setBoardName(data.meta.name);
+        setBoardUpdatedAt(data.meta.updatedAt);
+        setBoardOpen(false);
+        if (!focus)
+          toast({
+            title: `"${data.meta.name}" 열었어요`,
+            description: `마지막 저장: ${data.meta.updatedBy}`,
+          });
+      } catch (e) {
+        toast({
+          title: "불러오기 실패",
+          description: e instanceof Error ? e.message : "알 수 없는 오류",
+          variant: "destructive",
+        });
+        if (focus) throw e;
+      } finally {
+        setBoardBusy("");
+      }
+    },
+    [saveToHistory, toast],
+  );
+
+  // Only a fresh transfer window can receive a poster, exactly once.
+  // It uses its own server board, leaving the regular canvas and its draft alone.
+  const transferStarted = useRef(false);
+  useEffect(() => {
+    const requested = posterWindow();
+    if (
+      !requested ||
+      !isStorageLoaded ||
+      !isCanvasReady ||
+      transferStarted.current
+    )
+      return;
+    if (requested !== "new") {
+      transferStarted.current = true;
+      if (/^[a-zA-Z0-9_-]{1,64}$/.test(requested))
+        void openBoard({ id: requested }, true).catch(() => {
+          /* already shown by openBoard */
+        });
+      return;
     }
-  };
+    if (
+      boardId ||
+      boardBusy ||
+      focusDocument ||
+      images.length ||
+      texts.length ||
+      videos.length ||
+      notes.length ||
+      shapes.length
+    )
+      return;
+    window.turdamReceivePoster = async (input) => {
+      if (transferStarted.current) return { error: "이미 받은 작업판입니다." };
+      transferStarted.current = true;
+      delete window.turdamReceivePoster;
+      setBoardBusy("포스터 받는 중…");
+      try {
+        const result = await receivePoster(input, myName, (board) =>
+          fitArtboard(board, canvasSize.width, canvasSize.height),
+        );
+        window.history.replaceState(
+          window.history.state,
+          "",
+          "/?turdamPoster=" + result.boardId,
+        );
+        await openBoard({ id: result.boardId }, true);
+        setBoardRefresh((n) => n + 1);
+        return result;
+      } catch (e) {
+        return {
+          error:
+            e instanceof Error ? e.message : "포스터를 가져오지 못했습니다.",
+        };
+      } finally {
+        setBoardBusy("");
+      }
+    };
+    return () => {
+      delete window.turdamReceivePoster;
+    };
+  }, [
+    isStorageLoaded,
+    isCanvasReady,
+    boardId,
+    boardBusy,
+    focusDocument,
+    images.length,
+    texts.length,
+    videos.length,
+    notes.length,
+    shapes.length,
+    myName,
+    canvasSize,
+    openBoard,
+  ]);
 
   const planCampaign = async () => {
     if (!campaignRequest.trim()) return;
@@ -3035,7 +3142,8 @@ export default function OverlayPage() {
     const fams = new Set<string>();
     texts.forEach((t) => {
       const f = familyFromValue(t.fontFamily);
-      if (f) fams.add(f);
+      if (f && t.fontWeight) void ensureLocalFont(f, true);
+      else if (f) fams.add(f);
     });
     fams.forEach((f) => ensureLocalFont(f));
   }, [texts]);
@@ -3061,6 +3169,7 @@ export default function OverlayPage() {
   // ── 포스터 판 (P2) ────────────────────────────────────────────────
   // 새 세션은 자유 작업으로 시작한다. 저장한 보드를 명시적으로 열 때만 판을 복원한다.
   useEffect(() => {
+    if (posterWindow()) return;
     try {
       if (artboard)
         localStorage.setItem("gomgom-artboard", JSON.stringify(artboard));
@@ -4218,6 +4327,29 @@ export default function OverlayPage() {
     sendBackward,
   ]);
 
+  function focusLayers(initial: FocusDocument, result: FocusDocument) {
+    const ids = new Set(
+      [...initial.images, ...initial.texts, ...initial.shapes].map((i) => i.id),
+    );
+    const stamp = <T extends { id: string; z?: number }>(item: T): T => ({
+      ...item,
+      z: orderedLayers.find((e) => e.id === item.id)?.z ?? item.z,
+    });
+    // Apply to the latest arrays so a composite queued just before onFinish survives.
+    const merge =
+      <T extends { id: string; z?: number }>(layers: T[]) =>
+      (prev: T[]) => [
+        ...prev.filter((i) => !ids.has(i.id)).map(stamp),
+        ...layers,
+      ];
+    return {
+      images: merge(result.images),
+      texts: merge(result.texts),
+      shapes: merge(result.shapes),
+      videos: (prev: PlacedVideo[]) => prev.map(stamp),
+    };
+  }
+
   return (
     <div
       className="canvas-workspace bg-background text-foreground font-focal relative flex flex-col w-full overflow-hidden h-screen"
@@ -4284,6 +4416,11 @@ export default function OverlayPage() {
               y: canvasSize.height / 2 - (y + height / 2) * v.scale,
             }));
           }}
+          onSave={
+            boardId
+              ? (result) => doSaveBoard(boardId, boardName, false, result)
+              : undefined
+          }
           onFinish={(result, nextSheet) => {
             const next = nextSheet
               ? images.find((i) => i.posterSheet?.id === nextSheet) ||
@@ -4295,32 +4432,11 @@ export default function OverlayPage() {
               return;
             }
             saveToHistory();
-            const stamp = <T extends { id: string; z?: number }>(
-              item: T,
-            ): T => ({
-              ...item,
-              z: orderedLayers.find((e) => e.id === item.id)?.z ?? item.z,
-            });
-            const ids = new Set(
-              [
-                ...focusDocument.images,
-                ...focusDocument.texts,
-                ...focusDocument.shapes,
-              ].map((i) => i.id),
-            );
-            setImages((prev) => [
-              ...prev.filter((i) => !ids.has(i.id)).map(stamp),
-              ...result.images,
-            ]);
-            setTexts((prev) => [
-              ...prev.filter((i) => !ids.has(i.id)).map(stamp),
-              ...result.texts,
-            ]);
-            setShapes((prev) => [
-              ...prev.filter((i) => !ids.has(i.id)).map(stamp),
-              ...result.shapes,
-            ]);
-            setVideos((prev) => prev.map(stamp));
+            const updated = focusLayers(focusDocument, result);
+            setImages(updated.images);
+            setTexts(updated.texts);
+            setShapes(updated.shapes);
+            setVideos(updated.videos);
             if (next) openPosterFocus(next);
             else setFocusDocument(null);
           }}
@@ -5903,11 +6019,13 @@ export default function OverlayPage() {
               role="status"
               className={`fixed bottom-3 right-4 z-30 rounded-lg border bg-white/95 px-3 py-1 text-xs ${saveError ? "text-red-700" : "text-slate-500"}`}
             >
-              {saveError
-                ? "자동 저장 실패 · 창을 닫기 전 보드에 저장해 주세요"
-                : isSaving
-                  ? "저장 중…"
-                  : "이 브라우저에 자동 저장됨"}
+              {posterWindow()
+                ? "이 창의 수정 내용은 보드에 저장해 주세요"
+                : saveError
+                  ? "자동 저장 실패 · 창을 닫기 전 보드에 저장해 주세요"
+                  : isSaving
+                    ? "저장 중…"
+                    : "이 브라우저에 자동 저장됨"}
             </div>
           )}
 
@@ -6281,7 +6399,7 @@ export default function OverlayPage() {
                       )
                     )
                       return;
-                    await canvasStorage.clearAll();
+                    if (!posterWindow()) await canvasStorage.clearAll();
                     setImages([]);
                     setVideos([]);
                     setTexts([]);

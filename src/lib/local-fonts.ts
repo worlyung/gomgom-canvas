@@ -76,7 +76,10 @@ export function familyFromValue(v: string): string | null {
 const loading = new Map<string, Promise<boolean>>();
 
 /** PC 폰트면 내려받아 document.fonts 에 넣는다. 구글 폰트 등 목록에 없는 이름이면 아무것도 안 한다 */
-export function ensureLocalFont(family: string): Promise<boolean> {
+export function ensureLocalFont(
+  family: string,
+  preferNative = false,
+): Promise<boolean> {
   if (typeof document === "undefined") return Promise.resolve(false);
   const cached = loading.get(family);
   if (cached) return cached;
@@ -110,6 +113,9 @@ export function ensureLocalFont(family: string): Promise<boolean> {
     }
     const f = fonts.find((x) => x.family === family);
     if (!f) return false;
+    // Preserve installed faces for posters with a numeric weight. A single
+    // Regular file registered under the same family would force synthetic bold.
+    if (preferNative && /[\\/]Windows[\\/]Fonts\|/i.test(f.file)) return true;
     try {
       const face = new FontFace(
         family,
