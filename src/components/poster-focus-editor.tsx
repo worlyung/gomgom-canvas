@@ -6,6 +6,7 @@ import type Konva from "konva";
 import useImage from "use-image";
 import { posterSvgLayer } from "@/lib/poster-svg";
 import { EventKitTools } from "./event-kit-tools";
+import { usePosterTextEdit } from "./poster-text-edit";
 import { openPrintStudio, type EventDesign } from "@/lib/event-kit";
 import { flushSync } from "react-dom";
 import {
@@ -42,7 +43,7 @@ function FocusImage({
 }: {
   item: PlacedImage;
   selected: boolean;
-  select: () => void;
+  select: (extend?: boolean) => void;
   change: (patch: Partial<PlacedImage>) => void;
 }) {
   const [image] = useImage(item.src, "anonymous");
@@ -95,9 +96,9 @@ function FocusImage({
       stroke={selected ? "#3b82f6" : undefined}
       strokeWidth={selected ? 2 : 0}
       draggable={!item.locked}
-      onClick={select}
-      onTap={select}
-      onDragStart={select}
+      onClick={(e) => select(e.evt.ctrlKey || e.evt.metaKey || e.evt.shiftKey)}
+      onTap={() => select()}
+      onDragStart={() => select()}
       onDragEnd={(e) => change({ x: e.target.x(), y: e.target.y() })}
     />
   );
@@ -117,7 +118,16 @@ export function PosterFocusEditor({
   onFinish: (result: FocusDocument, nextSheet?: string) => void;
 }) {
   const [doc, setDoc] = useState(initial);
-  const [selected, setSelected] = useState("");
+  const [selection, setSelection] = useState<string[]>([]);
+  const selected = selection.length === 1 ? selection[0] : "";
+  function setSelected(id: string, extend = false) {
+    setSelection((prev) => {
+      if (!id) return prev.length ? [] : prev;
+      if (extend)
+        return prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id];
+      return prev.length === 1 && prev[0] === id ? prev : [id];
+    });
+  }
   const [size, setSize] = useState({ width: 800, height: 700 });
   const [zoom, setZoom] = useState(1);
   const [history, setHistory] = useState<FocusDocument[]>([]);
@@ -169,6 +179,12 @@ export function PosterFocusEditor({
     setHistory((h) => [...h.slice(-49), doc]);
     setDoc(next);
   };
+  const { controls, preview, reviewing } = usePosterTextEdit(
+    doc,
+    selection,
+    change,
+    busy,
+  );
   const updateText = (id: string, patch: Partial<PlacedText>) =>
     change({
       ...doc,
@@ -397,6 +413,7 @@ export function PosterFocusEditor({
     >
       <DialogContent
         className="poster-focus-dialog"
+        data-turdam-review={reviewing ? "true" : undefined}
         onInteractOutside={(e) => e.preventDefault()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -405,6 +422,7 @@ export function PosterFocusEditor({
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (reviewing) return;
           const f = e.dataTransfer.files[0];
           const rect = container?.getBoundingClientRect();
           if (f && rect)
@@ -425,7 +443,7 @@ export function PosterFocusEditor({
           </div>
           <Button
             variant="outline"
-            disabled={busy || !history.length}
+            disabled={busy || reviewing || !history.length}
             onClick={() => {
               setDoc(history[history.length - 1]);
               setHistory((h) => h.slice(0, -1));
@@ -433,12 +451,15 @@ export function PosterFocusEditor({
           >
             되돌리기
           </Button>
-          <Button disabled={busy} onClick={() => void output(true)}>
+          <Button
+            disabled={busy || reviewing}
+            onClick={() => void output(true)}
+          >
             새 이미지로 추가
           </Button>
           <Button
             variant="outline"
-            disabled={busy}
+            disabled={busy || reviewing}
             onClick={() => onFinish(doc)}
           >
             전체 캔버스로 돌아가기
@@ -451,6 +472,7 @@ export function PosterFocusEditor({
             aria-label="집중 편집 작업 영역"
           >
             <Stage
+              listening={!reviewing}
               ref={stage}
               width={size.width}
               height={size.height}
@@ -459,7 +481,8 @@ export function PosterFocusEditor({
               scaleX={scale}
               scaleY={scale}
               onMouseDown={(e) => {
-                if (e.target === e.target.getStage()) setSelected("");
+                if (!reviewing && e.target === e.target.getStage())
+                  setSelected("");
               }}
             >
               <Layer>
@@ -475,8 +498,10 @@ export function PosterFocusEditor({
                   item.hidden ? null : kind === "text" ? (
                     <CanvasText
                       key={item.id}
-                      item={item as PlacedText}
-                      isSelected={selected === item.id}
+                      item={
+                        preview?.id === item.id ? preview : (item as PlacedText)
+                      }
+                      isSelected={!reviewing && selection.includes(item.id)}
                       onSelect={setSelected}
                       onChange={updateText}
                       onDragStart={() => {}}
@@ -486,7 +511,7 @@ export function PosterFocusEditor({
                     <CanvasShape
                       key={item.id}
                       item={item as PlacedShape}
-                      isSelected={selected === item.id}
+                      isSelected={!reviewing && selection.includes(item.id)}
                       onSelect={setSelected}
                       onChange={updateShape}
                       onDragStart={() => {}}
@@ -496,14 +521,19 @@ export function PosterFocusEditor({
                     <FocusImage
                       key={item.id}
                       item={item as PlacedImage}
-                      selected={selected === item.id}
-                      select={() => setSelected(item.id)}
+                      selected={!reviewing && selection.includes(item.id)}
+                      select={(extend) => setSelected(item.id, extend)}
                       change={(patch) => updateImage(item.id, patch)}
                     />
                   ),
                 )}
               </Layer>
             </Stage>
+            {reviewing && (
+              <span className="absolute left-4 top-4 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium">
+                {preview ? "수정안 미리보기" : "원본 보기 중"}
+              </span>
+            )}
             <div className="absolute bottom-4 left-4 flex items-center gap-2 rounded-xl border bg-background p-2">
               <Button
                 size="sm"
@@ -526,9 +556,10 @@ export function PosterFocusEditor({
             </div>
           </section>
           <aside
-            className="min-h-0 overflow-y-auto border-l bg-background p-4 space-y-4"
+            className={`min-h-0 overflow-y-auto border-l bg-background p-4 space-y-4 ${reviewing ? "[&>:not(:first-child)]:hidden" : ""}`}
             aria-label="포스터 편집 설정"
           >
+            {controls}
             {sheet?.collectionId && (
               <select
                 aria-label="홍보물 전환"
@@ -547,7 +578,6 @@ export function PosterFocusEditor({
             {sheet && (
               <EventKitTools
                 doc={doc}
-                change={change}
                 snapshot={snapshot}
                 create={
                   onKit && !sheet.collectionId
@@ -778,7 +808,7 @@ export function PosterFocusEditor({
               {[...entries].reverse().map(({ kind, item }) => (
                 <div
                   key={item.id}
-                  className={`flex gap-1 items-center rounded border p-2 mb-2 ${selected === item.id ? "border-blue-500 bg-blue-500/10" : ""}`}
+                  className={`flex gap-1 items-center rounded border p-2 mb-2 ${selection.includes(item.id) ? "border-blue-500 bg-blue-500/10" : ""}`}
                 >
                   {kind === "image" && (
                     <img
@@ -789,7 +819,10 @@ export function PosterFocusEditor({
                   )}
                   <button
                     className="min-w-0 flex-1 text-left text-sm truncate"
-                    onClick={() => setSelected(item.id)}
+                    aria-pressed={selection.includes(item.id)}
+                    onClick={(e) =>
+                      setSelected(item.id, e.ctrlKey || e.metaKey || e.shiftKey)
+                    }
                   >
                     {kind === "text"
                       ? (item as PlacedText).text
