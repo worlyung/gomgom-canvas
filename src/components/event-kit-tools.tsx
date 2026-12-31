@@ -4,23 +4,27 @@ import type { FocusDocument } from "./poster-focus-editor";
 import { identityFrom, type Destination, type Identity } from "@/lib/event-kit";
 export function EventKitTools({
   doc,
+  change,
   create,
   snapshot,
   busy,
   setBusy,
 }: {
   doc: FocusDocument;
+  change: (d: FocusDocument) => void;
   snapshot: () => string;
   create?: (k: Identity, destination: Destination) => Promise<void>;
   busy: boolean;
   setBusy: (b: boolean) => void;
 }) {
   const [k, setK] = useState(() => identityFrom(doc)),
-    [msg, setMsg] = useState("");
+    [msg, setMsg] = useState(""),
+    [request, setRequest] = useState("");
   const [open, setOpen] = useState(false);
+  const b = doc.bounds;
   const latest = useRef(doc);
   latest.current = doc;
-  async function run(generate: Destination | "analyze") {
+  async function run(generate: Destination | "analyze" | false) {
     setBusy(true);
     setMsg("");
     try {
@@ -38,28 +42,124 @@ export function EventKitTools({
         setMsg("분석한 색상과 디자인 방향을 확인하세요.");
         return;
       }
-
-      if (!k.title.trim() || !k.date.trim() || !k.venue.trim())
-        throw Error("행사명, 일시, 장소를 입력하세요.");
-      await create?.(k, generate);
-      setMsg("인쇄물 스튜디오에 전달했습니다. 각 면에서 디자인을 시작하세요.");
+      if (generate) {
+        if (!k.title.trim() || !k.date.trim() || !k.venue.trim())
+          throw Error("행사명, 일시, 장소를 입력하세요.");
+        await create?.(k, generate);
+        setMsg(
+          "인쇄물 스튜디오에 전달했습니다. 각 면에서 디자인을 시작하세요.",
+        );
+        return;
+      }
+      const layers = [...doc.images, ...doc.texts]
+        .filter((i) => !i.locked)
+        .map((i) => ({
+          id: i.id,
+          kind: "text" in i ? "text" : "image",
+          label: ("text" in i ? i.text : i.promptHint || "그림").slice(0, 500),
+          x: ((i.x - b.x) / b.width) * 100,
+          y: ((i.y - b.y) / b.height) * 100,
+        }));
+      const res = await fetch("/api/event-edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request, layers }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error);
+      type Edit = {
+        id: string;
+        text?: string;
+        color?: string;
+        dx?: number;
+        dy?: number;
+        scale?: number;
+        hidden?: boolean;
+      };
+      const edits: Edit[] = data.changes;
+      const names: string[] = [];
+      function edit<
+        T extends
+          | FocusDocument["images"][number]
+          | FocusDocument["texts"][number],
+      >(i: T): T {
+        const e = edits.find((e) => e.id === i.id);
+        if (!e || i.locked) return i;
+        const copy = { ...i },
+          s = e.scale ?? 1;
+        copy.x += ((e.dx ?? 0) * b.width) / 100;
+        copy.y += ((e.dy ?? 0) * b.height) / 100;
+        if (e.hidden !== undefined) copy.hidden = e.hidden;
+        if ("text" in copy) {
+          copy.text = e.text ?? copy.text;
+          copy.fill = e.color ?? copy.fill;
+          copy.fontSize *= s;
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.font =
+            (copy.bold ? "bold " : "") +
+            copy.fontSize +
+            "px " +
+            copy.fontFamily;
+          if (
+            copy.x +
+              Math.max(
+                ...copy.text.split("\n").map((l) => ctx.measureText(l).width),
+              ) >
+              b.x + b.width + 1 ||
+            copy.y +
+              copy.fontSize *
+                (copy.lineHeight ?? 1) *
+                copy.text.split("\n").length >
+              b.y + b.height + 1
+          )
+            throw Error(
+              "글자가 작업판을 벗어납니다. 크기나 문구를 조정하세요.",
+            );
+        } else {
+          copy.width *= s;
+          copy.height *= s;
+        }
+        if (
+          copy.x < b.x ||
+          copy.y < b.y ||
+          copy.x > b.x + b.width ||
+          copy.y > b.y + b.height
+        )
+          throw Error("작업판 밖으로 이동할 수 없습니다.");
+        if (JSON.stringify(copy) === JSON.stringify(i)) return i;
+        names.push("text" in i ? i.text : i.promptHint || "그림");
+        return copy;
+      }
+      const next = {
+        ...doc,
+        images: doc.images.map(edit),
+        texts: doc.texts.map(edit),
+      };
+      if (!names.length)
+        throw Error("대상을 찾지 못했습니다. 잠금과 레이어 이름을 확인하세요.");
+      if (doc !== latest.current)
+        throw Error("작업판이 바뀌어 AI 수정을 적용하지 않았어요.");
+      change(next);
+      setRequest("");
+      setMsg(names.join(", ") + " 수정 완료 · 되돌리기 가능");
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "작업을 완료하지 못했습니다.");
     } finally {
       setBusy(false);
     }
   }
-  if (!create) return null;
   return (
     <div className="space-y-2 rounded-xl border p-3 text-xs">
-      <Button
-        className="w-full"
-        disabled={busy}
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-      >
-        이 디자인으로 홍보물 만들기
-      </Button>
+      {create && (
+        <Button
+          className="w-full"
+          disabled={busy}
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          이 디자인으로 홍보물 만들기
+        </Button>
+      )}
       {open && (
         <div className="space-y-2">
           <Button
@@ -159,6 +259,29 @@ export function EventKitTools({
             ))}
           </div>
         </div>
+      )}
+      {!open && (
+        <>
+          <h3 className="text-sm font-semibold">작업판 수정 · 바로 적용</h3>
+          <textarea
+            aria-label="AI 수정 요청"
+            rows={2}
+            maxLength={500}
+            className="rounded-lg p-2 bg-background border w-full"
+            placeholder="제목만 10% 줄여줘"
+            value={request}
+            onChange={(e) => setRequest(e.target.value)}
+          />
+          <p>AI에 요청과 잠금 해제된 레이어 이름·문구·위치를 보냅니다.</p>
+          <Button
+            variant="outline"
+            className="w-full"
+            disabled={busy || !request.trim()}
+            onClick={() => run(false)}
+          >
+            AI로 이 작업판 수정
+          </Button>
+        </>
       )}
       {(msg || busy) && <p role="status">{busy ? "처리 중…" : msg}</p>}
     </div>

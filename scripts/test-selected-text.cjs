@@ -29,6 +29,189 @@ function snapshot() {
   throw Error("집중 편집 문서를 찾지 못했습니다.");
 }
 
+// Exercise the original layer-sheet workflow in a fresh, independent test board.
+async function checkWorkboard(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1460, height: 982 },
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const sharp = require("sharp");
+  const art = process.env.TURDAM_SHEET_ART;
+  const motif = art
+    ? '<image x="120" y="215" width="760" height="1070" href="data:image/png;base64,' +
+      fs.readFileSync(art).toString("base64") +
+      '"/>'
+    : '<path fill="#f5bc71" d="M165 790Q500 320 835 790L500 1000Z"/>';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1500" viewBox="0 0 1000 1500">
+    <g aria-label="배경"><rect width="1000" height="1500" fill="#182641"/><path d="M72 106H928 M72 1388H928" stroke="#bca276" stroke-width="2"/></g>
+    <g aria-label="양산">${motif}</g>
+    <text x="73" y="215" font-size="42" font-family="Malgun Gothic" fill="#ffe2ae">2027 궁중문화축전</text>
+    <text x="65" y="1240" font-size="168" font-family="Malgun Gothic" font-weight="bold" fill="#ffce75">${title}</text>
+    <text x="75" y="1340" font-size="44" font-family="Malgun Gothic" fill="#edc98e">${date}</text>
+  </svg>`;
+  await page.route("**/api/poster-layers", (r) =>
+    r.fulfill({ json: { svg: Buffer.from(svg).toString("base64") } }),
+  );
+  const boardCalls = [],
+    textCalls = [];
+  let changes;
+  await page.route("**/api/event-edit", (r) => {
+    boardCalls.push(r.request().postDataJSON());
+    return r.fulfill({ json: { changes } });
+  });
+  await page.route("**/api/poster-text-edit", (r) => {
+    const body = r.request().postDataJSON();
+    textCalls.push(body);
+    return r.fulfill({
+      json: { changes: [{ id: body.layer.id, color: "#ffffff", dy: -12 }] },
+    });
+  });
+  await page.goto(base, { waitUntil: "networkidle", timeout: 60000 });
+  const file = page.waitForEvent("filechooser");
+  await page
+    .getByRole("button", { name: "이미지 가져오기", exact: true })
+    .click();
+  await (
+    await file
+  ).setFiles({
+    name: "test.png",
+    mimeType: "image/png",
+    buffer: await sharp(Buffer.from(svg)).png().toBuffer(),
+  });
+  await page.waitForFunction(
+    () =>
+      JSON.parse(localStorage.getItem("canvas-state") || "{}").elements
+        ?.length === 1,
+  );
+  await page.locator("canvas").first().click();
+  await page
+    .getByRole("button", { name: "레이어로 편집", exact: true })
+    .click();
+  const d = page.locator(".poster-focus-dialog");
+  const button = (name) => d.getByRole("button", { name, exact: true });
+  const all = button("AI로 이 작업판 수정");
+  const oldInput = d.getByLabel("AI 수정 요청", { exact: true });
+  const newInput = d.getByLabel("선택한 글상자 AI 수정 요청", { exact: true });
+  const getDoc = () => page.evaluate(snapshot);
+  await button(date).click();
+  const initial = await getDoc();
+  const heading = initial.texts.find((t) => t.text === title),
+    picture = initial.images.find((i) => i.promptHint === "양산");
+  const locked = initial.texts.find((t) => t.text === "2027 궁중문화축전");
+  const background = initial.images.find((i) => i.promptHint === "배경");
+  assert.ok(background.locked && !picture.locked);
+  await d.getByLabel(locked.id + " 잠금", { exact: true }).click();
+  const before = await getDoc();
+  assert.ok(before.texts.find((t) => t.id === locked.id).locked);
+  const b = before.bounds;
+  const layers = [...before.images, ...before.texts]
+    .filter((i) => !i.locked)
+    .map((i) => ({
+      id: i.id,
+      kind: "text" in i ? "text" : "image",
+      label: i.text || i.promptHint,
+      x: ((i.x - b.x) / b.width) * 100,
+      y: ((i.y - b.y) / b.height) * 100,
+    }));
+  assert.equal(layers.length, 3);
+  const selected = await page.evaluate(() => window.turdamPosterText.read());
+  assert.equal(selected.layer.text, date);
+  assert.equal(
+    (
+      await page.request.post(base + "/api/event-edit", {
+        data: { request, layer: selected.layer },
+      })
+    ).status(),
+    400,
+  );
+  assert.equal(
+    (
+      await page.request.post(base + "/api/poster-text-edit", {
+        data: { request, layers },
+      })
+    ).status(),
+    400,
+  );
+
+  await newInput.fill(request);
+  await oldInput.fill("제목만 10% 줄여줘");
+  await d.locator("aside").evaluate((el) => (el.scrollTop = 0));
+  await page.evaluate(() => document.fonts.ready);
+  await d.screenshot({
+    path: path.join(out, "04_두기능.png"),
+    animations: "disabled",
+  });
+  await button("AI 수정안 보기").click();
+  await button("승인하고 적용").waitFor();
+  assert.deepEqual(textCalls, [{ request, layer: selected.layer }]);
+  const oldButton = d
+    .locator("button")
+    .filter({ hasText: "AI로 이 작업판 수정" });
+  assert.ok(await oldButton.isDisabled());
+  await oldButton.evaluate((el) => el.click());
+  assert.equal(boardCalls.length, 0);
+  await button("취소").click();
+  assert.ok(await all.isEnabled());
+  assert.equal(await oldInput.inputValue(), "제목만 10% 줄여줘");
+  assert.ok(JSON.stringify(await getDoc()) === JSON.stringify(before));
+
+  // The old API moves by sheet percentages and applies every change in one history entry.
+  const scale = { id: heading.id, scale: 0.9 },
+    move = { id: picture.id, dx: 3, dy: -2 };
+  async function run(prompt, edits, expected) {
+    changes = edits;
+    await oldInput.fill(prompt);
+    await all.click();
+    await d.getByText(/수정 완료 · 되돌리기 가능/).waitFor();
+    assert.deepEqual(boardCalls.at(-1), { request: prompt, layers });
+    assert.equal(await button("승인하고 적용").count(), 0);
+    const after = await getDoc();
+    const wanted = structuredClone(before);
+    expected(
+      wanted.texts.find((t) => t.id === heading.id),
+      wanted.images.find((i) => i.id === picture.id),
+    );
+    assert.ok(JSON.stringify(after) === JSON.stringify(wanted), prompt);
+    await button("되돌리기").click();
+    assert.ok(
+      JSON.stringify(await getDoc()) === JSON.stringify(before),
+      "작업판 되돌리기",
+    );
+  }
+  await run("제목만 10% 줄여줘", [scale], (t) => {
+    t.fontSize *= 0.9;
+  });
+  const shift = (i) => {
+    i.x += (3 * b.width) / 100;
+    i.y -= (2 * b.height) / 100;
+  };
+  await run("양산을 오른쪽 3%, 위로 2% 옮겨줘", [move], (_, i) => shift(i));
+  await run(
+    "제목은 10% 줄이고 양산도 이동해줘",
+    [
+      scale,
+      move,
+      { id: background.id, hidden: true },
+      { id: locked.id, text: "변경 불가" },
+    ],
+    (t, i) => {
+      t.fontSize *= 0.9;
+      shift(i);
+    },
+  );
+  await run("양산을 숨겨줘", [{ id: picture.id, hidden: true }], (_, i) => {
+    i.hidden = true;
+  });
+  assert.equal(boardCalls.length, 4);
+  assert.equal(textCalls.length, 1);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "작업판 크기·그림 이동·동시 수정·잠금 제외·숨기기·한 번에 복원, 두 요청 분리 및 승인 중 차단 통과",
+  );
+}
+
 (async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   const page = await browser.newPage({
@@ -50,7 +233,7 @@ function snapshot() {
       JSON.stringify(await state()) === JSON.stringify(doc),
       "예상하지 않은 문서 변경",
     );
-  const input = dialog.getByLabel("AI 수정 요청");
+  const input = dialog.getByLabel("선택한 글상자 AI 수정 요청");
   const apply = btn("승인하고 적용");
   const ask = btn("AI 수정안 보기");
   const undo = btn("되돌리기");
@@ -166,7 +349,7 @@ function snapshot() {
       await btn("취소").click();
       await same(before);
       assert.match((await propose(valid.revision, edit)).error, /바뀌/);
-      const invalid = await page.request.post(base + "/api/event-edit", {
+      const invalid = await page.request.post(base + "/api/poster-text-edit", {
         data: { layer, request, layers: [layer] },
       });
       assert.equal(invalid.status(), 400);
@@ -177,7 +360,7 @@ function snapshot() {
         { ...result, images: [] },
       ]) {
         await page.route(
-          "**/api/event-edit",
+          "**/api/poster-text-edit",
           (route) => route.fulfill({ json: bad }),
           { times: 1 },
         );
@@ -193,7 +376,7 @@ function snapshot() {
         const intercepted = new Promise((r) => (seen = r));
         const gate = new Promise((r) => (release = r));
         await page.route(
-          "**/api/event-edit",
+          "**/api/poster-text-edit",
           async (route) => {
             seen();
             await gate;
@@ -228,7 +411,7 @@ function snapshot() {
         "선택 없음·복수·그림·잠금·숨김, 허용 외 변경, 취소, 응답 중 선택·편집·삭제 차단 통과",
       );
       await page.route(
-        "**/api/event-edit",
+        "**/api/poster-text-edit",
         (route) => route.fulfill({ json: result }),
         { times: 1 },
       );
@@ -236,7 +419,7 @@ function snapshot() {
 
     await input.fill(request);
     const reply = page.waitForResponse(
-      (r) => r.url().endsWith("/api/event-edit"),
+      (r) => r.url().endsWith("/api/poster-text-edit"),
       { timeout: 100000 },
     );
     await ask.click();
@@ -278,6 +461,7 @@ function snapshot() {
       changed.y,
       "제목·로고 포함 나머지 전부 동일, 한 번에 전체 복원",
     );
+    if (!live) await checkWorkboard(browser);
   } finally {
     await browser.close();
   }

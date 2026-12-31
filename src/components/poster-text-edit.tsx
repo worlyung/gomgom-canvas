@@ -133,7 +133,7 @@ export function usePosterTextEdit(
     setWaiting(true);
     setNotice("");
     try {
-      const res = await fetch("/api/event-edit", {
+      const res = await fetch("/api/poster-text-edit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ request, layer: selected }),
@@ -253,14 +253,16 @@ export function usePosterTextEdit(
         </div>
       ) : (
         <>
-          <h3 className="text-sm font-semibold">선택한 글상자 수정</h3>
+          <h3 className="text-sm font-semibold">
+            선택한 글상자 수정 · 승인 후 적용
+          </h3>
           {selected && (
             <p className="truncate" title={selected.text}>
               {selected.text}
             </p>
           )}
           <textarea
-            aria-label="AI 수정 요청"
+            aria-label="선택한 글상자 AI 수정 요청"
             rows={2}
             maxLength={500}
             className="rounded-lg p-2 bg-background border w-full text-sm"
@@ -294,5 +296,6 @@ export function usePosterTextEdit(
     controls,
     preview: review && !original ? review.next : null,
     reviewing: !!review,
+    waiting,
   };
 }

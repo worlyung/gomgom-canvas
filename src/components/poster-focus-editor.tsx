@@ -179,7 +179,7 @@ export function PosterFocusEditor({
     setHistory((h) => [...h.slice(-49), doc]);
     setDoc(next);
   };
-  const { controls, preview, reviewing } = usePosterTextEdit(
+  const { controls, preview, reviewing, waiting } = usePosterTextEdit(
     doc,
     selection,
     change,
@@ -578,6 +578,7 @@ export function PosterFocusEditor({
             {sheet && (
               <EventKitTools
                 doc={doc}
+                change={change}
                 snapshot={snapshot}
                 create={
                   onKit && !sheet.collectionId
@@ -642,7 +643,7 @@ export function PosterFocusEditor({
                       }
                     : undefined
                 }
-                busy={busy}
+                busy={busy || reviewing || waiting}
                 setBusy={setBusy}
               />
             )}
